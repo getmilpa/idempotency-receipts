@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency
+# Installed by Milpa Greenhouse family gates kit (decisions/0645).
+set -uo pipefail
+
+MSG_FILE="${1:-}"
+if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+  echo "BLOCKED: commit-msg hook received no readable message file." >&2
+  exit 1
+fi
+
+CLEAN_MSG="$(sed '/^# ------------------------ >8 ------------------------$/,$d; /^[[:space:]]*#/d' "$MSG_FILE")"
+
+if printf '%s\n' "$CLEAN_MSG" | grep -qiE 'co-authored-by:.*(claude|anthropic|codex|openai|gemini|copilot|cursor|aider|windsurf)|generated (with|by).*(claude|anthropic|codex|openai|gemini|copilot|cursor)|noreply@anthropic\.com'; then
+  echo "BLOCKED: assistant attribution is forbidden in commit messages." >&2
+  exit 1
+fi
+
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+KIT_ROOT="$(cd "$HOOK_DIR/.." && pwd)"
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$KIT_ROOT")"
+
+GATE="$ROOT/scripts/gates/verify-commit-message.php"
+[ -f "$GATE" ] || GATE="$KIT_ROOT/scripts/gates/verify-commit-message.php"
+
+if [ ! -f "$GATE" ]; then
+  echo "BLOCKED: verify-commit-message.php not found under $ROOT or $KIT_ROOT." >&2
+  exit 1
+fi
+
+OUT="$(php "$GATE" --file="$MSG_FILE" 2>&1)"
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  printf '%s\n' "$OUT" >&2
+  exit 1
+fi
+
+if [ "${MILPA_HOOKS_VERBOSE:-0}" = "1" ]; then
+  printf '%s\n' "$OUT"
+fi

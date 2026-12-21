@@ -1,0 +1,9 @@
+includes:
+    - vendor/milpa/phpstan-rules/extension.neon
+
+parameters:
+    level: 8
+    paths:
+        - src
+        - config
+        - tests

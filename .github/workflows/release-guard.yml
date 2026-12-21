@@ -1,0 +1,169 @@
+name: Release guard
+
+# A RELEASE CANNOT BE PREVENTED, SO IT GETS REVERTED.
+#
+# Branch protection covers MERGING. `gh release create` is an API call that goes straight to the
+# world with nothing reviewing it, and there is no release protection the way there is branch
+# protection. Greenhouse evidence/0171 records the demonstration: a verdict said not green, the merge
+# was refused, and a release published anyway — tagging the previous commit with notes promising what
+# it did not contain, and Packagist took it.
+#
+# IT DRAFTS RATHER THAN DELETES. Deleting is what was done by hand and it worked, but as an
+# automatism the blast radius is wrong: one false positive destroys a legitimate release and its tag.
+# Drafting removes it from the public list of releases, is reversible with one click, and leaves
+# the trace of why. It does not take the version off Packagist, which reads tags, not releases.
+# A gate you can undo is the only kind you dare install everywhere.
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag_name:
+        description: The exact tag returned by the release publisher
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  actions: read
+  checks: read
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Is the tagged commit green?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag_name || github.event.release.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # Actions runs this step under `bash -e`. Every read and the draft sit inside a condition, so a
+          # failed call is handled here instead of ending the step before anyone is told. Only the last
+          # call, opening the issue, can end the step; the step is red either way.
+
+          # NO PODER VER NO ES ESTAR VERDE. A commit with no check runs at all is drafted too: a
+          # release published from a tree nobody ever tested is exactly the case this exists for.
+          # The same holds for a read that fails or comes back incomplete: it counts as one more wait,
+          # and if the last read could not see everything when the wait runs out, the release is drafted.
+          max_waits=60
+          wait_seconds=10
+          waits=0
+          sha=""
+          total=0 relevant=0 pending=0 green=0 not_green=0 running=0
+          seen=no
+
+          while :; do
+            seen=no
+            [ -n "$sha" ] || sha=$(gh api "repos/$REPO/commits/$TAG" -q .sha) || sha=""
+
+            # Relevant checks, and whether the page holds all of them. Checks from this run are excluded.
+            # Workflow runs on the same commit that have not finished: a job that runs after another one
+            # creates its check late, so nothing is judged while its workflow is still going. Preserve
+            # the existing release-event exemption: those runs are guards, not tests of the tree.
+            # Also exclude this exact run ID; a reusable call shares the publisher's push run ID.
+            if [ -n "$sha" ] \
+              && counts=$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" -q '
+                   def relevant:
+                     select((.details_url // "") | contains("/actions/runs/\(env.GITHUB_RUN_ID)/") | not) |
+                     select(.name | test("PHP|Boot proof|quality"));
+                   [
+                     .total_count,
+                     ([.check_runs[] | relevant] | length),
+                     ([.check_runs[] | relevant | select(.status != "completed")] | length),
+                     ([.check_runs[] | relevant | select(.conclusion == "success")] | length),
+                     ([.check_runs[] | relevant | select(.conclusion != "success")] | length),
+                     (if .total_count == (.check_runs | length) then "all" else "partial" end)
+                   ] | map(tostring) | join(" ")') \
+              && runs=$(gh api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" -q '
+                   [
+                     ([.workflow_runs[] | select(.event != "release") | select(.id != (env.GITHUB_RUN_ID | tonumber)) | select(.status != "completed")] | length),
+                     (if .total_count == (.workflow_runs | length) then "all" else "partial" end)
+                   ] | map(tostring) | join(" ")') \
+              && [[ "$counts" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ all$ ]] \
+              && [[ "$runs" =~ ^[0-9]+\ all$ ]]; then
+              read -r total relevant pending green not_green _ <<< "$counts"
+              read -r running _ <<< "$runs"
+              seen=yes
+            fi
+
+            if [ "$seen" = yes ] && [ "$relevant" -gt 0 ] && [ "$pending" -eq 0 ] && [ "$running" -eq 0 ]; then
+              break
+            fi
+
+            # Red is red. Once no relevant check is pending and one of them did not pass, the release is
+            # drafted without waiting for other runs. A re-run could still turn that check green; the
+            # draft can then be undone with one click, and publishing again runs this guard again.
+            if [ "$seen" = yes ] && [ "$pending" -eq 0 ] && [ "$not_green" -gt 0 ]; then
+              break
+            fi
+
+            if [ "$waits" -ge "$max_waits" ]; then
+              if [ "$seen" = yes ]; then
+                echo "::warning::Timed out after $((max_waits * wait_seconds)) seconds: $pending relevant check(s) and $running workflow run(s) still going"
+              else
+                echo "::warning::Timed out after $((max_waits * wait_seconds)) seconds without one complete read of the checks"
+              fi
+              break
+            fi
+
+            waits=$((waits + 1))
+            if [ "$seen" = yes ]; then
+              echo "Waiting ($relevant relevant found, $pending pending, $running workflow run(s) going; $waits/$max_waits)"
+            else
+              echo "Waiting: could not read the checks completely ($waits/$max_waits)"
+            fi
+            sleep "$wait_seconds"
+          done
+
+          echo "tag $TAG → ${sha:-?}"
+          echo "checks: $total · relevantes verdes: $green · relevantes no verdes: $not_green"
+
+          if [ "$seen" = yes ] && [ "$green" -gt 0 ] && [ "$not_green" -eq 0 ]; then
+            echo "VERDE — el release se queda publicado."
+            exit 0
+          fi
+
+          if [ "$seen" = yes ]; then
+            motivo="con $green check(s) relevantes en verde y $not_green sin pasar, de $total"
+          else
+            motivo="sin una lectura completa de sus checks en $((max_waits * wait_seconds)) segundos"
+          fi
+          echo "::error::$TAG apunta a un commit que no pasó: $motivo"
+
+          # A failed draft must still reach a person: three tries, and the issue says if all of them failed.
+          drafted=no
+          for attempt in 1 2 3; do
+            if gh release edit "$TAG" --repo "$REPO" --draft; then
+              drafted=yes
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$wait_seconds"
+            fi
+          done
+
+          if [ "$drafted" = yes ]; then
+            titulo="Release $TAG pasado a borrador: su commit no está verde"
+            accion="Se pasó a **borrador** en vez de borrarlo: sale de la lista pública de releases y de \`releases/latest\`, y se deshace con un clic si esto es un falso positivo."
+          else
+            echo "::error::No se pudo pasar $TAG a borrador en 3 intentos: sigue publicado"
+            titulo="Release $TAG sigue publicado: su commit no está verde y no se pudo pasar a borrador"
+            accion="**No se pudo pasar a borrador** en 3 intentos: sigue publicado. Hay que pasarlo a borrador a mano."
+          fi
+          cuerpo=$(printf '%s\n' \
+            "\`$TAG\` apunta a \`${sha:-?}\`, $motivo." \
+            "" \
+            "$accion" \
+            "" \
+            "El tag sigue existiendo y Packagist lee tags, no releases: la versión se sigue pudiendo instalar. Si no debe instalarse, hay que borrar el tag." \
+            "" \
+            "Publicar no pasa por la protección de rama — greenhouse evidence/0171.")
+
+          gh issue create --repo "$REPO" \
+            --title "$titulo" \
+            --body "$cuerpo"
+          exit 1

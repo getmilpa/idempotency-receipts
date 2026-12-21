@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency
+# Installed by Milpa Greenhouse family gates kit (decisions/0645).
+# Verbose pass output: MILPA_HOOKS_VERBOSE=1 git commit ...
+set -uo pipefail
+
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+KIT_ROOT="$(cd "$HOOK_DIR/.." && pwd)"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+TMP_OUT="$(mktemp "${TMPDIR:-/tmp}/milpa-kit-pre-commit.XXXXXX")"
+trap 'rm -f "$TMP_OUT"' EXIT
+
+VERBOSE="${MILPA_HOOKS_VERBOSE:-0}"
+passed=0
+unmeasured=0
+
+_now_ms() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    local s="${EPOCHREALTIME%.*}" us="${EPOCHREALTIME#*.}"
+    printf '%d' "$(( 10#$s * 1000 + 10#${us:0:3} ))"
+  else
+    printf '%d' "$(( SECONDS * 1000 ))"
+  fi
+}
+
+HOOK_START_MS="$(_now_ms)"
+
+run_gate() {
+  local script="$1"; shift
+  local allow_unmeasured=0 hint=""
+  local -a gate_args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --allow-unmeasured) allow_unmeasured=1; shift ;;
+      --hint)             hint="$2"; shift 2 ;;
+      --)                 shift; gate_args=("$@"); break ;;
+      *)                  gate_args+=("$1"); shift ;;
+    esac
+  done
+
+  local target_script="$REPO_ROOT/$script"
+  local -a root_arg=()
+  if [ ! -f "$target_script" ] && [ -f "$KIT_ROOT/$script" ]; then
+    target_script="$KIT_ROOT/$script"
+    root_arg=("--root=$REPO_ROOT")
+  fi
+
+  local name="${script##*/}"
+  local t0 t1 ms rc
+  t0="$(_now_ms)"
+  php "$target_script" "${root_arg[@]}" "${gate_args[@]}" >"$TMP_OUT" 2>&1
+  rc=$?
+  t1="$(_now_ms)"
+  ms=$((t1 - t0))
+
+  case "$rc" in
+    0)
+      passed=$((passed + 1))
+      if [ "$VERBOSE" = "1" ]; then
+        printf 'PASS  %-40s (%dms)
+' "$name" "$ms"
+        sed 's/^/      /' "$TMP_OUT"
+      fi
+      ;;
+    2)
+      if [ "$allow_unmeasured" -eq 1 ]; then
+        unmeasured=$((unmeasured + 1))
+        local summary
+        summary="$(awk 'NF {print; exit}' "$TMP_OUT")"
+        printf 'WARN  %s: not measured (%s) — continuing
+' "$name" "${summary:-exit 2}" >&2
+        [ "$VERBOSE" = "1" ] && sed 's/^/      /' "$TMP_OUT" >&2
+      else
+        printf 'FAIL  %s (exit %d, %dms)
+' "$name" "$rc" "$ms" >&2
+        cat "$TMP_OUT" >&2
+        [ -n "$hint" ] && printf '
+%s
+' "$hint" >&2
+        printf 'Re-run: php %s%s
+' "$script" "${gate_args:+ ${gate_args[*]}}" >&2
+        exit 1
+      fi
+      ;;
+    *)
+      printf 'FAIL  %s (exit %d, %dms)
+' "$name" "$rc" "$ms" >&2
+      cat "$TMP_OUT" >&2
+      [ -n "$hint" ] && printf '
+%s
+' "$hint" >&2
+      printf 'Re-run: php %s%s
+' "$script" "${gate_args:+ ${gate_args[*]}}" >&2
+      exit 1
+      ;;
+  esac
+}
+
+run_gate scripts/gates/verify-commit-identity.php \
+  --hint "BLOCKED: commits must be authored rodrigo@teamx.agency."
+run_gate scripts/gates/verify-code-style.php --allow-unmeasured \
+  --hint "BLOCKED: a staged PHP file does not meet the family standard (.php-cs-fixer.dist.php)."
+
+run_gate scripts/gates/verify-staged-php-syntax.php \
+  --hint "BLOCKED: a staged PHP file has a syntax error (php -l)." \
+  -- --staged
+
+run_gate scripts/gates/verify-conflict-markers.php \
+  --hint "BLOCKED: unresolved git merge conflict markers in staged file(s)." \
+  -- --staged
+
+run_gate scripts/gates/verify-staged-secrets-and-privacy.php \
+  --hint "BLOCKED: a forbidden secret file, API key, or private host/path is staged." \
+  -- --staged --public-repo
+
+run_gate scripts/gates/verify-strict-types.php \
+  --hint "BLOCKED: a live PHP file omits declare(strict_types=1);."
+
+run_gate scripts/gates/verify-license-headers.php \
+  --hint "BLOCKED: a live artifact is missing Apache-2.0 or canonical copyright attribution."
+run_gate scripts/gates/verify-hook-ci-parity.php \
+  --hint "BLOCKED: pre-commit and scripts/ci/run-gates.sh drifted."
+
+TOTAL_MS=$(( $(_now_ms) - HOOK_START_MS ))
+if [ "$unmeasured" -gt 0 ]; then
+  printf 'pre-commit: %d passed, %d unmeasured (%d.%03ds)
+' "$passed" "$unmeasured" "$((TOTAL_MS/1000))" "$((TOTAL_MS%1000))"
+else
+  printf 'pre-commit: %d/%d gates passed (%d.%03ds)
+' "$passed" "$passed" "$((TOTAL_MS/1000))" "$((TOTAL_MS%1000))"
+fi

@@ -1,0 +1,68 @@
+{
+    "name": "milpa/idempotency-receipts",
+    "description": "Opt-in PSR-15 request reservations and response replay with an in-memory or SQLite store.",
+    "keywords": ["milpa", "psr-15", "idempotency", "middleware", "sqlite"],
+    "type": "milpa-capability",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/getmilpa/idempotency-receipts",
+    "authors": [
+        {
+            "name": "Rodrigo Vicente - TeamX Agency",
+            "homepage": "https://x.com/rodrigoteamx"
+        }
+    ],
+    "require": {
+        "php": ">=8.3",
+        "psr/clock": "^1.0",
+        "psr/http-factory": "^1.0",
+        "psr/http-message": "^2.0",
+        "psr/http-server-handler": "^1.0",
+        "psr/http-server-middleware": "^1.0"
+    },
+    "suggest": {
+        "ext-pdo_sqlite": "Required for SqliteIdempotencyStore across processes on one host."
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.75",
+        "milpa/core": ">=0.15 <1.0",
+        "milpa/phpstan-rules": "^0.2.1",
+        "nyholm/psr7": "^1.8",
+        "phpstan/phpdoc-parser": "^2.3",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^11.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Milpa\\IdempotencyReceipts\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Milpa\\IdempotencyReceipts\\Tests\\": "tests/",
+            "Milpa\\Docs\\": "vendor/milpa/core/tools/gen-docs/"
+        }
+    },
+    "extra": {
+        "milpa": {
+            "capability": {
+                "id": "idempotency-receipts",
+                "title": "Reserve a scoped HTTP request and replay a matching response",
+                "unlocks": [
+                    "Milpa\\IdempotencyReceipts\\IdempotencyMiddleware",
+                    "Milpa\\IdempotencyReceipts\\IdempotencyConfig",
+                    "Milpa\\IdempotencyReceipts\\RequestFingerprint",
+                    "Milpa\\IdempotencyReceipts\\IdempotencyStoreInterface",
+                    "Milpa\\IdempotencyReceipts\\ClaimOutcome",
+                    "Milpa\\IdempotencyReceipts\\StoredReceipt",
+                    "Milpa\\IdempotencyReceipts\\InMemoryIdempotencyStore",
+                    "Milpa\\IdempotencyReceipts\\SqliteIdempotencyStore"
+                ],
+                "provides": ["http.idempotency-receipts"],
+                "briefing": "Autoloaded library milpa/idempotency-receipts (omit from plugin requires). In Milpa\\IdempotencyReceipts, mount new IdempotencyMiddleware(new IdempotencyConfig(paths: [$path]), new SqliteIdempotencyStore($absoluteFile), $responseFactory, scope: $principal) after authorization. Pass a PSR-17 response factory and a callable from request to trusted nonempty scope. POST, PUT and PATCH require one Idempotency-Key. Matching retries replay with Idempotency-Replayed, changed input returns 422, active work returns 409 with Retry-After. Other paths pass through. Use InMemoryIdempotencyStore only within one process.",
+                "contracts": {
+                    "http.idempotency-receipts": "Milpa\\IdempotencyReceipts\\IdempotencyMiddleware"
+                }
+            }
+        }
+    }
+}
