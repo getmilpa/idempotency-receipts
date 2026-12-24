@@ -1,16 +1,27 @@
 name: Release
 
-# Automates versioning + CHANGELOG from Conventional Commits. release-please opens
-# a release PR; merging it tags vX.Y.Z (which Packagist picks up). Manifest mode
-# (config + manifest files) seeds the version line at 0.0.0 with
-# `bump-minor-pre-major`, so the project stays on a 0.x pre-1.0 line (a `feat`
-# bumps the minor, never jumping to 1.0.0) until 1.0 is cut deliberately.
-# release-type "simple" keeps a CHANGELOG + git tags without a version file —
-# right for a Composer library whose composer.json carries no "version" field.
+# Automates versioning and CHANGELOG from Conventional Commits. release-please only opens or
+# refreshes a release PR (CHANGELOG.md + .github/.release-please-manifest.json). With
+# `skip-github-release: true` in .github/release-please-config.json it never creates unsigned git
+# tags or GitHub Releases.
+#
+# After merging the release PR, maintainers cut a GPG-signed annotated tag on main once CI is green,
+# then publish with `gh release create`. That `release: published` event runs
+# .github/workflows/release-guard.yml directly — the guard is not chained from this workflow.
+#
+# Manifest mode (config + manifest files) seeds the version line at 0.0.0 with
+# `bump-minor-pre-major`, so the project stays on a 0.x pre-1.0 line (a `feat` bumps the minor,
+# never jumping to 1.0.0) until 1.0 is cut deliberately. release-type "simple" keeps a CHANGELOG
+# without a version file — right for a Composer library whose composer.json carries no "version"
+# field. Packagist reads git tags, not GitHub Releases.
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main ]
+    paths-ignore:
+      - 'CHANGELOG.md'
+      - '.github/.release-please-manifest.json'
 
 permissions:
   contents: write
@@ -18,25 +29,11 @@ permissions:
 
 jobs:
   release-please:
+    if: "github.event_name == 'workflow_dispatch' || (!startsWith(github.event.head_commit.message, 'chore(main): release ') && !startsWith(github.event.head_commit.message, 'chore: release '))"
     runs-on: ubuntu-latest
-    outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
-        id: release
         with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: .github/release-please-config.json
           manifest-file: .github/.release-please-manifest.json
-
-  release-guard:
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
-    permissions:
-      contents: write
-      issues: write
-      actions: read
-      checks: read
-    uses: ./.github/workflows/release-guard.yml
-    with:
-      tag_name: ${{ needs.release-please.outputs.tag_name }}
