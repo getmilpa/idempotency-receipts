@@ -34,10 +34,15 @@ declare(strict_types=1);
  * THE CONTRACT OF THIS INSTRUMENT (greenhouse decisions/0229):
  *
  * @guards     that LICENSE, NOTICE, and every live PHP and shell artifact carry Apache-2.0 and the canonical copyright header
+ *
  * @fires      pre-commit
+ *
  * @refuses    yes
+ *
  * @subject-in this-house
+ *
  * @enforces   license-attribution, artifact-license-attribution
+ *
  * @control    license-attribution EveryLiveArtifactCarriesApacheLicenseHeaderTest::testMissingApacheOrCopyrightIsRefused
  * @control    artifact-license-attribution EveryLiveArtifactCarriesApacheLicenseHeaderTest::testMissingLicenseOrNoticeFileIsRefused
  */
@@ -59,24 +64,11 @@ const LICENSE_HOLDER = '(c) Rodrigo Vicente - TeamX Agency';
 const LICENSE_USAGE = "usage: php scripts/gates/verify-license-headers.php [--root=DIR]\n";
 const LICENSE_KNOWN_OPTIONS = ['root'];
 
-$options = [];
-foreach (\array_slice($argv, 1) as $argument) {
-    $name = str_starts_with($argument, '--') ? explode('=', substr($argument, 2), 2)[0] : '';
-    if (! \in_array($name, LICENSE_KNOWN_OPTIONS, true)) {
-        fwrite(\STDERR, "verify-license-headers: unknown argument {$argument}\n" . LICENSE_USAGE);
+require_once __DIR__ . '/lib/GateInput.php';
 
-        exit(2);
-    }
+$options = GateInput::options($argv ?? [], LICENSE_KNOWN_OPTIONS, LICENSE_USAGE);
 
-    $options[$name] = explode('=', $argument, 2)[1] ?? '';
-}
-
-$root = rtrim($options['root'] ?? \dirname(__DIR__, 2), '/');
-if ($root === '' || ! is_dir($root)) {
-    fwrite(\STDERR, "verify-license-headers: no readable root at {$root}\n");
-
-    exit(2);
-}
+$root = GateInput::root($options);
 
 $failures = [];
 
@@ -96,46 +88,28 @@ if (! is_file($noticeFile)) {
 
 $checked = 0;
 
-foreach (LICENSE_SCAN_DIRS as $dir) {
-    $fullDir = $root . '/' . $dir;
-    if (! is_dir($fullDir)) {
+foreach (GateInput::files($root, LICENSE_SCAN_DIRS) as $relative => $dir) {
+    $path = $root . '/' . $relative;
+    $isCandidate = str_ends_with($path, '.php')
+        || str_ends_with($path, '.sh')
+        || $dir === 'bin'
+        || $dir === '.githooks';
+    if (! $isCandidate) {
         continue;
     }
 
-    $iterator = new \RecursiveIteratorIterator(
-        new \RecursiveDirectoryIterator($fullDir, \FilesystemIterator::SKIP_DOTS),
-    );
-    /** @var \SplFileInfo $entry */
-    foreach ($iterator as $entry) {
-        if (! $entry->isFile()) {
-            continue;
-        }
-        $path = $entry->getPathname();
-        $relative = substr($path, \strlen($root) + 1);
-        if (str_starts_with($relative, 'tests/Fixtures/') || str_starts_with($relative, 'tests/fixtures/')) {
-            continue;
-        }
-        $isCandidate = str_ends_with($path, '.php')
-            || str_ends_with($path, '.sh')
-            || $dir === 'bin'
-            || $dir === '.githooks';
-        if (! $isCandidate) {
-            continue;
-        }
+    ++$checked;
+    $head = (string) file_get_contents($path, false, null, 0, 8192);
 
-        ++$checked;
-        $head = (string) file_get_contents($path, false, null, 0, 8192);
-
-        $missingParts = [];
-        if (! str_contains($head, LICENSE_SPDX)) {
-            $missingParts[] = LICENSE_SPDX;
-        }
-        if (! str_contains($head, LICENSE_HOLDER)) {
-            $missingParts[] = LICENSE_HOLDER;
-        }
-        if ($missingParts !== []) {
-            $failures[] = [$relative, 'missing ' . implode(' and ', $missingParts)];
-        }
+    $missingParts = [];
+    if (! str_contains($head, LICENSE_SPDX)) {
+        $missingParts[] = LICENSE_SPDX;
+    }
+    if (! str_contains($head, LICENSE_HOLDER)) {
+        $missingParts[] = LICENSE_HOLDER;
+    }
+    if ($missingParts !== []) {
+        $failures[] = [$relative, 'missing ' . implode(' and ', $missingParts)];
     }
 }
 
