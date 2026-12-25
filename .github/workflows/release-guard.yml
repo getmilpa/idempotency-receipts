@@ -122,13 +122,15 @@ jobs:
           echo "tag $TAG → ${sha:-?}"
           echo "checks: $total · relevantes verdes: $green · relevantes no verdes: $not_green"
 
-          if [ "$seen" = yes ] && [ "$green" -gt 0 ] && [ "$not_green" -eq 0 ]; then
+          # A timeout can leave every visible check green while a later job has yet to start.
+          if [ "$seen" = yes ] && [ "$green" -gt 0 ] && [ "$not_green" -eq 0 ] \
+            && [ "$pending" -eq 0 ] && [ "$running" -eq 0 ]; then
             echo "VERDE — el release se queda publicado."
             exit 0
           fi
 
           if [ "$seen" = yes ]; then
-            motivo="con $green check(s) relevantes en verde y $not_green sin pasar, de $total"
+            motivo="con $green check(s) relevantes en verde y $not_green sin pasar, de $total (pending=$pending, running=$running)"
           else
             motivo="sin una lectura completa de sus checks en $((max_waits * wait_seconds)) segundos"
           fi
