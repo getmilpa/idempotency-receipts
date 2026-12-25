@@ -4,10 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # `edited` too: the title of a pull request becomes its squashed commit and the body stays public
+    # beside it, so the message gate reads both again whenever they change. No `concurrency` here:
+    # branch protection takes the run of the latest event, and cancelling one can leave it blocked.
+    types: [opened, synchronize, reopened, edited]
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
   verify:
@@ -28,6 +32,11 @@ jobs:
           extensions: pdo_sqlite
           coverage: xdebug
           tools: composer:v2
+
+      # Runs before composer install so an off-standard message fails in seconds. Reads PR
+      # title, body and commits (or the commits a push added) and needs nothing from the checkout.
+      - name: Message gate (a commit speaks for its author alone)
+        uses: getmilpa/devtools/.github/actions/message-gate@69f5781f9286b7a98b54d4bc7554c4763375bf56 # main
 
       - name: Validate composer.json
         run: composer validate --strict
