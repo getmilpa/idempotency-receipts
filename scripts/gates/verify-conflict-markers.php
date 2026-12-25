@@ -36,31 +36,22 @@ declare(strict_types=1);
  * THE CONTRACT OF THIS INSTRUMENT (greenhouse decisions/0229):
  *
  * @guards     that no staged or live tracked file contains unresolved git merge conflict markers
+ *
  * @fires      pre-commit
+ *
  * @refuses    yes
+ *
  * @subject-in this-house
  */
 const CONFLICT_USAGE = "usage: php scripts/gates/verify-conflict-markers.php [--staged] [--root=DIR]\n";
 const CONFLICT_KNOWN_OPTIONS = ['staged', 'root'];
 
-$options = [];
-foreach (\array_slice($argv, 1) as $argument) {
-    $name = str_starts_with($argument, '--') ? explode('=', substr($argument, 2), 2)[0] : '';
-    if (! \in_array($name, CONFLICT_KNOWN_OPTIONS, true)) {
-        fwrite(\STDERR, "verify-conflict-markers: unknown argument {$argument}\n" . CONFLICT_USAGE);
+require_once __DIR__ . '/lib/GateInput.php';
 
-        exit(2);
-    }
-    $options[$name] = explode('=', $argument, 2)[1] ?? '';
-}
+$options = GateInput::options($argv ?? [], CONFLICT_KNOWN_OPTIONS, CONFLICT_USAGE);
 
 $stagedOnly = \array_key_exists('staged', $options);
-$root = rtrim($options['root'] ?? \dirname(__DIR__, 2), '/');
-if ($root === '' || ! is_dir($root)) {
-    fwrite(\STDERR, "verify-conflict-markers: no readable root at {$root}\n");
-
-    exit(2);
-}
+$root = GateInput::root($options);
 
 /**
  * Scan one blob for unresolved git conflict markers.
@@ -104,84 +95,28 @@ function findConflictMarkers(string $content): array
     return $hits;
 }
 
-/**
- * Read a file list separated by NUL from git.
- *
- * @param list<string> $gitArgs
- *
- * @return list<string>|null
- */
-function gitFileList(string $root, array $gitArgs): ?array
-{
-    $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-    $proc = proc_open(['git', '-C', $root, ...$gitArgs], $descriptors, $pipes);
-    if (! \is_resource($proc)) {
-        return null;
-    }
-    $raw = (string) stream_get_contents($pipes[1]);
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-    if (proc_close($proc) !== 0) {
-        return null;
-    }
-
-    return array_values(array_filter(explode("\0", $raw), static fn (string $p): bool => $p !== ''));
-}
-
 $checked = 0;
 /** @var list<array{path: string, line: int, marker: string}> $findings */
 $findings = [];
 
-if ($stagedOnly) {
-    $paths = gitFileList($root, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']);
-    if ($paths === null) {
-        fwrite(\STDERR, "verify-conflict-markers: git could not list staged files — not measured\n");
-
-        exit(2);
-    }
-
-    foreach ($paths as $rel) {
-        $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-        $proc = proc_open(['git', '-C', $root, 'show', ':' . $rel], $descriptors, $pipes);
-        if (! \is_resource($proc)) {
-            continue;
-        }
-        $blob = (string) stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        if (proc_close($proc) !== 0) {
-            continue;
-        }
-        ++$checked;
-        foreach (findConflictMarkers($blob) as $hit) {
-            $findings[] = ['path' => $rel, 'line' => $hit['line'], 'marker' => $hit['marker']];
-        }
-    }
-} else {
-    $paths = gitFileList($root, ['ls-files', '-z']);
-    if ($paths === null) {
-        fwrite(\STDERR, "verify-conflict-markers: git could not list tracked files — not measured\n");
-
-        exit(2);
-    }
-
-    foreach ($paths as $rel) {
+$files = GateInput::paths($root, $stagedOnly);
+foreach ($files as $rel) {
+    if ($stagedOnly) {
+        $content = GateInput::blob($root, $rel);
+    } else {
         // Historical archived evidence subdirectories are raw immutable logs.
-        if (preg_match('#^\.milpa/evidence/[^/]+/#', $rel) === 1) {
-            continue;
-        }
         $full = $root . '/' . $rel;
-        if (! is_file($full) || is_link($full)) {
+        if (preg_match('#^\.milpa/evidence/[^/]+/#', $rel) === 1 || ! is_file($full) || is_link($full)) {
             continue;
         }
         $content = @file_get_contents($full);
         if ($content === false) {
             continue;
         }
-        ++$checked;
-        foreach (findConflictMarkers($content) as $hit) {
-            $findings[] = ['path' => $rel, 'line' => $hit['line'], 'marker' => $hit['marker']];
-        }
+    }
+    ++$checked;
+    foreach (findConflictMarkers($content) as $hit) {
+        $findings[] = ['path' => $rel, 'line' => $hit['line'], 'marker' => $hit['marker']];
     }
 }
 

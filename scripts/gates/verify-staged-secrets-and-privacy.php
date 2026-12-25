@@ -41,8 +41,11 @@ declare(strict_types=1);
  * THE CONTRACT OF THIS INSTRUMENT (greenhouse decisions/0229):
  *
  * @guards     that no secret file, hardcoded credential, or local machine user path enters git
+ *
  * @fires      pre-commit
+ *
  * @refuses    yes
+ *
  * @subject-in this-house
  */
 const PRIVACY_USAGE = "usage: php scripts/gates/verify-staged-secrets-and-privacy.php [--staged] [--public-repo] [--range=BASE..HEAD] [--root=DIR]\n";
@@ -85,53 +88,19 @@ const PRIVACY_PUBLIC_PATTERNS = [
     'private-network-ip' => '/\b(?:192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/',
 ];
 
-$options = [];
-foreach (\array_slice($argv, 1) as $argument) {
-    $name = str_starts_with($argument, '--') ? explode('=', substr($argument, 2), 2)[0] : '';
-    if (! \in_array($name, PRIVACY_KNOWN_OPTIONS, true)) {
-        fwrite(\STDERR, "verify-staged-secrets-and-privacy: unknown argument {$argument}\n" . PRIVACY_USAGE);
+require_once __DIR__ . '/lib/GateInput.php';
 
-        exit(2);
-    }
-    $options[$name] = explode('=', $argument, 2)[1] ?? '';
-}
+$options = GateInput::options($argv ?? [], PRIVACY_KNOWN_OPTIONS, PRIVACY_USAGE);
 
 $stagedOnly = \array_key_exists('staged', $options);
 $publicRepo = \array_key_exists('public-repo', $options);
 $range = $options['range'] ?? null;
-$root = rtrim($options['root'] ?? \dirname(__DIR__, 2), '/');
-
-if ($root === '' || ! is_dir($root)) {
-    fwrite(\STDERR, "verify-staged-secrets-and-privacy: no readable root at {$root}\n");
-
-    exit(2);
-}
+$root = GateInput::root($options);
 
 if ($range !== null && ($range === '' || str_starts_with($range, '-') || ! str_contains($range, '..'))) {
     fwrite(\STDERR, "verify-staged-secrets-and-privacy: invalid --range «{$range}»\n" . PRIVACY_USAGE);
 
     exit(2);
-}
-
-/**
- * Run a git command and capture raw stdout.
- *
- * @param list<string> $args
- *
- * @return array{code: int, out: string}
- */
-function runPrivacyGit(string $root, array $args): array
-{
-    $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-    $proc = proc_open(['git', '-C', $root, ...$args], $descriptors, $pipes);
-    if (! \is_resource($proc)) {
-        return ['code' => 2, 'out' => ''];
-    }
-    $out = (string) stream_get_contents($pipes[1]);
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-
-    return ['code' => proc_close($proc), 'out' => $out];
 }
 
 /**
@@ -154,17 +123,7 @@ function isExemptFromContentScan(string $path, bool $forUserPath): bool
 $findings = [];
 
 // ── 1 · Forbidden secret/local-state filenames ──────────────────────────────────────────────────
-$fileListRes = $stagedOnly
-    ? runPrivacyGit($root, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'])
-    : runPrivacyGit($root, ['ls-files', '-z']);
-
-if ($fileListRes['code'] !== 0) {
-    fwrite(\STDERR, "verify-staged-secrets-and-privacy: git could not list files — not measured\n");
-
-    exit(2);
-}
-
-$files = array_values(array_filter(explode("\0", $fileListRes['out']), static fn (string $p): bool => $p !== ''));
+$files = GateInput::paths($root, $stagedOnly);
 foreach ($files as $rel) {
     foreach (PRIVACY_FORBIDDEN_FILES as $rule => $pattern) {
         if (preg_match($pattern, $rel) === 1) {
@@ -178,17 +137,17 @@ foreach ($files as $rel) {
 // Force canonical a/ and b/ prefixes regardless of user git config (`diff.mnemonicPrefix`, `diff.noprefix`).
 $diffConfig = ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'core.quotePath=false'];
 if ($stagedOnly) {
-    $diffRes = runPrivacyGit($root, [...$diffConfig, 'diff', '--cached', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0']);
+    $diffRes = GateInput::git($root, [...$diffConfig, 'diff', '--cached', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0']);
 } elseif ($range !== null) {
-    $diffRes = runPrivacyGit($root, [...$diffConfig, 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0', $range]);
+    $diffRes = GateInput::git($root, [...$diffConfig, 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0', $range]);
 } else {
-    $hasParent = runPrivacyGit($root, ['rev-parse', '--verify', '-q', 'HEAD^1'])['code'] === 0;
+    $hasParent = GateInput::git($root, ['rev-parse', '--verify', '-q', 'HEAD^1']) !== null;
     $diffRes = $hasParent
-        ? runPrivacyGit($root, [...$diffConfig, 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0', 'HEAD^1', 'HEAD'])
-        : runPrivacyGit($root, [...$diffConfig, 'show', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--format=', '-U0', 'HEAD']);
+        ? GateInput::git($root, [...$diffConfig, 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0', 'HEAD^1', 'HEAD'])
+        : GateInput::git($root, [...$diffConfig, 'show', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--format=', '-U0', 'HEAD']);
 }
 
-if ($diffRes['code'] !== 0) {
+if ($diffRes === null) {
     fwrite(\STDERR, "verify-staged-secrets-and-privacy: git could not read diff — not measured\n");
 
     exit(2);
@@ -198,7 +157,7 @@ $addedLinesScanned = 0;
 $currentFile = '';
 $currentLine = 0;
 
-foreach (preg_split('/\r\n|\r|\n/', $diffRes['out']) ?: [] as $rawLine) {
+foreach (preg_split('/\r\n|\r|\n/', $diffRes) ?: [] as $rawLine) {
     if (str_starts_with($rawLine, '+++ b/')) {
         $currentFile = substr($rawLine, 6);
         $currentLine = 0;

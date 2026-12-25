@@ -26,8 +26,10 @@ declare(strict_types=1);
  * also slip past working-tree linters.
  *
  * In `--staged` mode (used by `pre-commit`), this pipes each staged blob directly from git's
- * index (`git show :PATH`) into `php -l` so working-tree edits cannot hide a broken staged blob.
- * Without `--staged` (used by `run-gates.sh` in CI), it lints every live PHP file across the tree.
+ * index (`git cat-file blob :PATH`) into `php -l` so working-tree edits cannot hide a broken staged blob.
+ * Without `--staged` (used by `run-gates.sh` in CI), it lints every live PHP file across the tree, a batch
+ * per process: one process per file took 24-45 s in milpa/app-runtime. A batch only ever saves time. It can
+ * pass its files when PHP answers for each of them, and any doubt sends them back to be judged one by one.
  *
  * ── EXIT CODES (decisions/0229) ─────────────────────────────────────────────────────────────────
  *
@@ -38,32 +40,24 @@ declare(strict_types=1);
  * THE CONTRACT OF THIS INSTRUMENT (greenhouse decisions/0229):
  *
  * @guards     that every staged or live PHP file parses cleanly with php -l
+ *
  * @fires      pre-commit
+ *
  * @refuses    yes
+ *
  * @subject-in this-house
  */
 const SYNTAX_USAGE = "usage: php scripts/gates/verify-staged-php-syntax.php [--staged] [--root=DIR]\n";
 const SYNTAX_KNOWN_OPTIONS = ['staged', 'root'];
+const SYNTAX_BATCH = 100;
 const SYNTAX_SCAN_DIRS = ['src', 'tests', 'config', 'public', 'tools', 'bin', 'scripts/gates', 'scripts/security', 'scripts/ci'];
 
-$options = [];
-foreach (\array_slice($argv, 1) as $argument) {
-    $name = str_starts_with($argument, '--') ? explode('=', substr($argument, 2), 2)[0] : '';
-    if (! \in_array($name, SYNTAX_KNOWN_OPTIONS, true)) {
-        fwrite(\STDERR, "verify-staged-php-syntax: unknown argument {$argument}\n" . SYNTAX_USAGE);
+require_once __DIR__ . '/lib/GateInput.php';
 
-        exit(2);
-    }
-    $options[$name] = explode('=', $argument, 2)[1] ?? '';
-}
+$options = GateInput::options($argv ?? [], SYNTAX_KNOWN_OPTIONS, SYNTAX_USAGE);
 
 $stagedOnly = \array_key_exists('staged', $options);
-$root = rtrim($options['root'] ?? \dirname(__DIR__, 2), '/');
-if ($root === '' || ! is_dir($root)) {
-    fwrite(\STDERR, "verify-staged-php-syntax: no readable root at {$root}\n");
-
-    exit(2);
-}
+$root = GateInput::root($options);
 
 /**
  * Whether a relative path is a PHP file (or an extensionless PHP binary under `bin/`).
@@ -113,78 +107,81 @@ function lintPhpSource(string $source): ?string
     $message = trim($stderr !== '' ? $stderr : $stdout);
     $firstLine = strtok($message, "\r\n");
 
-    return $firstLine !== false && $firstLine !== '' ? $firstLine : "php -l exited {$code}";
+    return $firstLine !== false ? $firstLine : "php -l exited {$code}";
 }
 
-$checked = 0;
+/**
+ * Whether one `php -l` answers, file by file and in order, that all these files parse.
+ *
+ * PHP reads several files per process since 8.3; before that it reads the first and exits 0. So the exit code
+ * is not the answer: the output must be one clean line per file and nothing else. An error, a notice, a path
+ * PHP could not open or a missing line all return false, and the caller judges each file alone.
+ *
+ * @param list<string> $paths
+ */
+function everyFileParses(array $paths): bool
+{
+    if (\PHP_VERSION_ID < 80300) {
+        return false;
+    }
+    $descriptors = [
+        1 => ['pipe', 'w'],
+        2 => ['file', \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w'],
+    ];
+    $process = proc_open([\PHP_BINARY, '-l', ...$paths], $descriptors, $pipes);
+    if (! \is_resource($process)) {
+        return false;
+    }
+    $answer = (string) stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    $clean = implode('', array_map(static fn (string $path): string => "No syntax errors detected in {$path}\n", $paths));
+
+    return proc_close($process) === 0 && $answer === $clean;
+}
+
+/**
+ * Yield exactly the staged PHP candidates or the live sources in the configured directories.
+ *
+ * @return Generator<string, string>
+ */
+function syntaxSources(string $root, bool $staged): Generator
+{
+    if ($staged) {
+        foreach (GateInput::stagedPhp($root) as $rel) {
+            yield $rel => GateInput::blob($root, $rel);
+        }
+
+        return;
+    }
+
+    foreach (GateInput::files($root, SYNTAX_SCAN_DIRS, includeFixtures: true) as $rel => $dir) {
+        if (str_ends_with($rel, '.php') || $dir === 'bin') {
+            yield $rel => (string) file_get_contents($root . '/' . $rel);
+        }
+    }
+}
+
+/** @var array<string, string> $targets relative path => the source this mode judges */
+$targets = [];
+foreach (syntaxSources($root, $stagedOnly) as $rel => $content) {
+    if (isPhpTarget($rel, $content)) {
+        $targets[$rel] = $content;
+    }
+}
+
+$checked = \count($targets);
 /** @var list<array{path: string, error: string}> $failures */
 $failures = [];
 
-if ($stagedOnly) {
-    $output = [];
-    $code = 0;
-    exec('git -C ' . escapeshellarg($root) . ' diff --cached --name-only --diff-filter=ACMR -z 2>/dev/null', $output, $code);
-    if ($code !== 0) {
-        fwrite(\STDERR, "verify-staged-php-syntax: git could not list staged files — not measured\n");
-
-        exit(2);
+foreach (array_chunk($targets, SYNTAX_BATCH, true) as $batch) {
+    // A staged blob is not a file on disk, so the index has no batches.
+    if (! $stagedOnly && everyFileParses(array_map(static fn (string $rel): string => $root . '/' . $rel, array_keys($batch)))) {
+        continue;
     }
-
-    $paths = array_values(array_filter(
-        explode("\0", implode("\n", $output)),
-        static fn (string $p): bool => $p !== '' && (str_ends_with($p, '.php') || str_starts_with($p, 'bin/')),
-    ));
-
-    foreach ($paths as $rel) {
-        $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-        $proc = proc_open(['git', '-C', $root, 'show', ':' . $rel], $descriptors, $pipes);
-        if (! \is_resource($proc)) {
-            fwrite(\STDERR, "verify-staged-php-syntax: could not read staged blob {$rel}\n");
-
-            exit(2);
-        }
-        $blob = (string) stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        $showCode = proc_close($proc);
-        if ($showCode !== 0) {
-            continue;
-        }
-        if (! isPhpTarget($rel, $blob)) {
-            continue;
-        }
-
-        ++$checked;
-        $error = lintPhpSource($blob);
+    foreach ($batch as $rel => $content) {
+        $error = lintPhpSource($content);
         if ($error !== null) {
             $failures[] = ['path' => $rel, 'error' => $error];
-        }
-    }
-} else {
-    foreach (SYNTAX_SCAN_DIRS as $dir) {
-        $base = $root . '/' . $dir;
-        if (! is_dir($base)) {
-            continue;
-        }
-        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS));
-        foreach ($iterator as $file) {
-            if (! $file instanceof SplFileInfo || ! $file->isFile()) {
-                continue;
-            }
-            $rel = ltrim(str_replace($root, '', $file->getPathname()), '/');
-            if (! str_ends_with($rel, '.php') && ! str_starts_with($rel, 'bin/')) {
-                continue;
-            }
-            $content = (string) @file_get_contents($file->getPathname());
-            if (! isPhpTarget($rel, $content)) {
-                continue;
-            }
-
-            ++$checked;
-            $error = lintPhpSource($content);
-            if ($error !== null) {
-                $failures[] = ['path' => $rel, 'error' => $error];
-            }
         }
     }
 }

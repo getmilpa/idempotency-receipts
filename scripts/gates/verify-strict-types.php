@@ -35,10 +35,15 @@ declare(strict_types=1);
  * THE CONTRACT OF THIS INSTRUMENT (greenhouse decisions/0229):
  *
  * @guards     that every live PHP file in this house declares strict_types=1
+ *
  * @fires      pre-commit
+ *
  * @refuses    yes
+ *
  * @subject-in this-house
+ *
  * @enforces   php-strict-types
+ *
  * @control    php-strict-types EveryLivePhpFileDeclaresStrictTypesTest::testAPhpFileMissingStrictTypesIsRefused
  */
 const STRICT_SCAN_DIRS = [
@@ -56,24 +61,11 @@ const STRICT_SCAN_DIRS = [
 const STRICT_USAGE = "usage: php scripts/gates/verify-strict-types.php [--root=DIR]\n";
 const STRICT_KNOWN_OPTIONS = ['root'];
 
-$options = [];
-foreach (\array_slice($argv, 1) as $argument) {
-    $name = str_starts_with($argument, '--') ? explode('=', substr($argument, 2), 2)[0] : '';
-    if (! \in_array($name, STRICT_KNOWN_OPTIONS, true)) {
-        fwrite(\STDERR, "verify-strict-types: unknown argument {$argument}\n" . STRICT_USAGE);
+require_once __DIR__ . '/lib/GateInput.php';
 
-        exit(2);
-    }
+$options = GateInput::options($argv ?? [], STRICT_KNOWN_OPTIONS, STRICT_USAGE);
 
-    $options[$name] = explode('=', $argument, 2)[1] ?? '';
-}
-
-$root = rtrim($options['root'] ?? \dirname(__DIR__, 2), '/');
-if ($root === '' || ! is_dir($root)) {
-    fwrite(\STDERR, "verify-strict-types: no readable root at {$root}\n");
-
-    exit(2);
-}
+$root = GateInput::root($options);
 
 /**
  * True when PHP source carries an executable `declare(strict_types=1);` statement (never fooled by
@@ -113,35 +105,17 @@ function hasStrictTypes(string $source): bool
 $checked = 0;
 $missing = [];
 
-foreach (STRICT_SCAN_DIRS as $dir) {
-    $fullDir = $root . '/' . $dir;
-    if (! is_dir($fullDir)) {
+foreach (GateInput::files($root, STRICT_SCAN_DIRS) as $relative => $dir) {
+    $path = $root . '/' . $relative;
+    $source = (string) file_get_contents($path);
+    $isPhp = str_ends_with($path, '.php') || ($dir === 'bin' && str_starts_with($source, '#!/usr/bin/env php'));
+    if (! $isPhp) {
         continue;
     }
 
-    $iterator = new \RecursiveIteratorIterator(
-        new \RecursiveDirectoryIterator($fullDir, \FilesystemIterator::SKIP_DOTS),
-    );
-    /** @var \SplFileInfo $entry */
-    foreach ($iterator as $entry) {
-        if (! $entry->isFile()) {
-            continue;
-        }
-        $path = $entry->getPathname();
-        $relative = substr($path, \strlen($root) + 1);
-        if (str_starts_with($relative, 'tests/Fixtures/') || str_starts_with($relative, 'tests/fixtures/')) {
-            continue;
-        }
-        $source = (string) file_get_contents($path);
-        $isPhp = str_ends_with($path, '.php') || ($dir === 'bin' && str_starts_with($source, '#!/usr/bin/env php'));
-        if (! $isPhp) {
-            continue;
-        }
-
-        ++$checked;
-        if (! hasStrictTypes($source)) {
-            $missing[] = $relative;
-        }
+    ++$checked;
+    if (! hasStrictTypes($source)) {
+        $missing[] = $relative;
     }
 }
 

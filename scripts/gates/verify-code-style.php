@@ -32,7 +32,7 @@ declare(strict_types=1);
  *
  * When a staged file matches the working tree (the common case), php-cs-fixer runs directly on the
  * repo root with zero copy overhead. When a staged file has additional unstaged edits (`MM`/`AM`),
- * the staged blobs are materialized from git's index (`git show :PATH`) into a temporary directory
+ * the staged blobs are materialized from git's index (`git cat-file blob :PATH`) into a temporary directory
  * with the repo's `.php-cs-fixer.dist.php` so working-tree edits can never hide or distort what is
  * actually being committed. It does not modify any file in the repository.
  *
@@ -46,10 +46,15 @@ declare(strict_types=1);
  * THE CONTRACT OF THIS INSTRUMENT (greenhouse decisions/0229):
  *
  * @guards     that the staged PHP files meet the family code standard CI enforces, before the commit leaves the machine
+ *
  * @fires      pre-commit
+ *
  * @refuses    yes
+ *
  * @subject-in this-house
+ *
  * @enforces   family-code-style
+ *
  * @control    family-code-style StagedCodeMeetsTheFamilyStandardTest::testTheRealFixerWithTheRealConfigRefusesABadFileAndPassesAGoodOne
  */
 const FIXER = 'vendor/bin/php-cs-fixer';
@@ -61,36 +66,13 @@ const VERDICT_BITS = 4 | 8;
 const USAGE = "usage: php scripts/gates/verify-code-style.php [--root=DIR]\n";
 const KNOWN_OPTIONS = ['root'];
 
-$options = [];
-foreach (\array_slice($argv, 1) as $argument) {
-    $name = str_starts_with($argument, '--') ? explode('=', substr($argument, 2), 2)[0] : '';
-    if (! \in_array($name, KNOWN_OPTIONS, true)) {
-        fwrite(\STDERR, "verify-code-style: unknown argument {$argument}\n" . USAGE);
+require_once __DIR__ . '/lib/GateInput.php';
 
-        exit(2);
-    }
+$options = GateInput::options($argv ?? [], KNOWN_OPTIONS, USAGE);
 
-    $options[$name] = explode('=', $argument, 2)[1] ?? '';
-}
+$root = GateInput::root($options);
 
-$root = rtrim($options['root'] ?? \dirname(__DIR__, 2), '/');
-if ($root === '' || ! is_dir($root)) {
-    fwrite(\STDERR, "verify-code-style: no readable root at {$root}\n");
-
-    exit(2);
-}
-
-exec('git -C ' . escapeshellarg($root) . ' diff --cached --name-only --diff-filter=ACMR -z 2>/dev/null', $output, $code);
-if ($code !== 0) {
-    fwrite(\STDERR, "verify-code-style: git could not list the staged files — not measured\n");
-
-    exit(2);
-}
-
-$staged = array_values(array_filter(
-    explode("\0", implode("\n", $output)),
-    static fn (string $path): bool => $path !== '' && (str_ends_with($path, '.php') || str_starts_with($path, 'bin/')),
-));
+$staged = GateInput::stagedPhp($root);
 
 if ($staged === []) {
     echo "verify-code-style · no staged PHP file: nothing to judge\n";
@@ -105,15 +87,9 @@ if (! is_file($root . '/' . FIXER) || ! is_file($root . '/' . CONFIG)) {
 }
 
 // Detect whether any staged file has unstaged working-tree edits (MM/AM).
-$dirtyOut = [];
-$dirtyCode = 0;
-exec(
-    'git -C ' . escapeshellarg($root) . ' diff --name-only -z -- '
-    . implode(' ', array_map('escapeshellarg', $staged)) . ' 2>/dev/null',
-    $dirtyOut,
-    $dirtyCode,
-);
-$partiallyStaged = $dirtyCode === 0 && trim(implode('', $dirtyOut), "\0\r\n") !== '';
+$dirty = GateInput::git($root, ['--literal-pathspecs', 'diff', '--name-only', '-z', '--', ...$staged])
+    ?? GateInput::unmeasured("git could not check unstaged edits — not measured\n");
+$partiallyStaged = $dirty !== '';
 
 // php-cs-fixer >= 3.85 prefers `--allow-unsupported-php-version=yes` and deprecates PHP_CS_FIXER_IGNORE_ENV.
 $fixCommandSource = $root . '/vendor/friendsofphp/php-cs-fixer/src/Console/Command/FixCommand.php';
@@ -150,22 +126,7 @@ try {
             if (! is_dir($parent)) {
                 mkdir($parent, 0o755, true);
             }
-            $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-            $proc = proc_open(['git', '-C', $root, 'show', ':' . $rel], $descriptors, $pipes);
-            if (! \is_resource($proc)) {
-                fwrite(\STDERR, "verify-code-style: could not read staged blob {$rel} — code style NOT measured\n");
-
-                exit(2);
-            }
-            $blob = (string) stream_get_contents($pipes[1]);
-            fclose($pipes[1]);
-            fclose($pipes[2]);
-            if (proc_close($proc) !== 0) {
-                fwrite(\STDERR, "verify-code-style: git show :{$rel} failed — code style NOT measured\n");
-
-                exit(2);
-            }
-            file_put_contents($dest, $blob);
+            file_put_contents($dest, GateInput::blob($root, $rel));
         }
         $workDir = $tempDir;
     }
