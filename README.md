@@ -109,8 +109,19 @@ Both stores accept a PSR-20 `ClockInterface`. A claim reserves the key for
 or `release`. A completed receipt lives for `ttlSeconds` from completion.
 Both intervals end at the exact expiry second. Each operation removes
 expired entries. SQLite uses `BEGIN IMMEDIATE` for each state transition,
-with `busyTimeoutMs` set to 1,000 by default. The handler runs outside the
-database transaction.
+with a default `busyTimeoutMs` of 1,000 for a file-backed store.
+
+To reuse an existing SQLite connection, call
+`SqliteIdempotencyStore::fromPdo($pdo, $clock, busyTimeoutMs: 0)`. The clock
+is optional. A null timeout preserves the handle's configured timeout.
+An explicit value in milliseconds applies to the handle on first use.
+Zero fails immediately on a competing writer.
+
+Give the store an idle connection. Each transition opens its own transaction.
+An active caller transaction prevents the transition and remains under the
+caller's control. The handler still runs outside the store transaction.
+For a business write that must commit with its JSON receipt, use
+`Milpa\Sql\SqliteIdempotentLedger` from `milpa/sql` on that connection.
 
 Use one local file for all participating workers on a host. Choose a lease
 longer than the maximum handler runtime. Effects can recur after timeout,
