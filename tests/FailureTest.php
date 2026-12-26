@@ -23,11 +23,32 @@ use Milpa\IdempotencyReceipts\SqliteIdempotencyStore;
 use Nyholm\Psr7\Response;
 use PHPUnit\Framework\Attributes\TestWith;
 use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 
 /** Separate handler failures, infrastructure failures and lost ownership. */
 final class FailureTest extends HttpCase
 {
+    private static function assertUnavailable(ResponseInterface $response, string $delay = '1'): void
+    {
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame([$delay], $response->getHeader('Retry-After'));
+        self::assertSame(['no-store'], $response->getHeader('Cache-Control'));
+        self::assertSame('', (string) $response->getBody());
+        self::assertStringNotContainsString('private detail', $response->getReasonPhrase());
+        foreach ($response->getHeaders() as $values) {
+            self::assertStringNotContainsString('private detail', implode(',', $values));
+        }
+    }
+
+    /** Successful cleanup leaves a handler's own response and retry policy intact. */
+    public function testApplicationUnavailablePassesThrough(): void
+    {
+        $response = new Response(503, ['Retry-After' => '19'], 'application response');
+        $handler = new Handler(static fn () => $response);
+        self::assertSame($response, $this->middleware()->process($this->request(), $handler));
+    }
+
     /** An exception releases its claim immediately for a new attempt. */
     public function testHandlerException(): void
     {
@@ -68,8 +89,7 @@ final class FailureTest extends HttpCase
         $store = $this->createStub(IdempotencyStoreInterface::class);
         $store->method('claim')->willThrowException(new \RuntimeException('private detail'));
         $response = $this->middleware(store: $store)->process($this->request(), $this->handler);
-        self::assertSame(503, $response->getStatusCode());
-        self::assertSame('', (string) $response->getBody());
+        self::assertUnavailable($response);
         self::assertSame(0, $this->handler->calls);
     }
 
@@ -80,7 +100,7 @@ final class FailureTest extends HttpCase
         $middleware->process($this->request(), $this->handler);
         $outside = new \PDO('sqlite:' . $this->file);
         $outside->exec("UPDATE idempotency_receipts SET receipt = 'corrupt'");
-        self::assertSame(503, $middleware->process($this->request(), $this->handler)->getStatusCode());
+        self::assertUnavailable($middleware->process($this->request(), $this->handler));
         self::assertSame(1, $this->handler->calls);
         $row = $outside->query('SELECT receipt FROM idempotency_receipts');
         if ($row === false) {
@@ -96,10 +116,12 @@ final class FailureTest extends HttpCase
     {
         $backend = $this->createMock(IdempotencyStoreInterface::class);
         $backend->expects(self::once())->method('claim')->willReturn(ClaimOutcome::acquired('mine'));
-        $backend->expects(self::once())->method($method)->willThrowException(new \RuntimeException());
-        $handler = new Handler(static fn () => new Response($status));
-        $output = $this->middleware(store: $backend)->process($this->request(), $handler);
-        self::assertSame(503, $output->getStatusCode());
+        $backend->expects(self::once())->method($method)->willThrowException(new \RuntimeException('private detail'));
+        $handler = new Handler(static fn () => new Response($status, ['X-Internal' => 'hidden'], 'application data'));
+        $policy = new IdempotencyConfig(['/action'], busyRetryAfterSeconds: 7);
+        $output = $this->middleware($policy, $backend)->process($this->request(), $handler);
+        self::assertUnavailable($output, '7');
+        self::assertFalse($output->hasHeader('X-Internal'));
         self::assertSame(1, $handler->calls);
     }
 
@@ -131,7 +153,7 @@ final class FailureTest extends HttpCase
 
             return new Response($status, [], 'late');
         });
-        self::assertSame(503, $middleware->process($this->request(), $slow)->getStatusCode());
+        self::assertUnavailable($middleware->process($this->request(), $slow));
         $winner = $middleware->process($this->request(), $this->handler);
         self::assertSame('true', $winner->getHeaderLine('Idempotency-Replayed'));
         self::assertSame('1', (string) $winner->getBody());
@@ -148,7 +170,7 @@ final class FailureTest extends HttpCase
         $factory = $this->createStub(ResponseFactoryInterface::class);
         $factory->method('createResponse')->willReturn((new Response())->withBody($stream), new Response(503));
         $middleware = new IdempotencyMiddleware(new IdempotencyConfig(['/action']), $store, $factory);
-        self::assertSame(503, $middleware->process($this->request(), $this->handler)->getStatusCode());
+        self::assertUnavailable($middleware->process($this->request(), $this->handler));
         self::assertSame(1, $this->handler->calls);
     }
 }

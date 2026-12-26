@@ -147,6 +147,10 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
     /** No application body or store error details escape on a middleware refusal. */
     private function error(int $code): ResponseInterface
     {
-        return $this->responses->createResponse($code)->withHeader('Cache-Control', 'no-store');
+        $response = $this->responses->createResponse($code)->withHeader('Cache-Control', 'no-store');
+
+        return $code === 503
+            ? $response->withHeader('Retry-After', (string) $this->config->busyRetryAfterSeconds)
+            : $response;
     }
 }

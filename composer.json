@@ -58,7 +58,7 @@
                     "Milpa\\IdempotencyReceipts\\SqliteIdempotencyStore"
                 ],
                 "provides": ["http.idempotency-receipts"],
-                "briefing": "Autoloaded library milpa/idempotency-receipts (omit from plugin requires). In Milpa\\IdempotencyReceipts, mount new IdempotencyMiddleware(new IdempotencyConfig(paths: [$path]), new SqliteIdempotencyStore($absoluteFile), $responseFactory, scope: $principal) after authorization. Pass a PSR-17 response factory and a callable from request to trusted nonempty scope. POST, PUT and PATCH require one Idempotency-Key. Matching retries replay with Idempotency-Replayed, changed input returns 422, active work returns 409 with Retry-After. Other paths pass through. Use InMemoryIdempotencyStore only within one process.",
+                "briefing": "Autoloaded library milpa/idempotency-receipts (omit from plugin requires). In Milpa\\IdempotencyReceipts, mount new IdempotencyMiddleware(new IdempotencyConfig(paths: [$path]), new SqliteIdempotencyStore($absoluteFile), $responseFactory, scope: $principal) after authorization. Pass a PSR-17 response factory and a callable from request to trusted nonempty scope. POST, PUT and PATCH require one Idempotency-Key. Matching retries replay with Idempotency-Replayed, changed input returns 422, active work returns 409 with Retry-After. Store failures return 503 with Retry-After (busyRetryAfterSeconds). Use SqliteIdempotencyStore::fromPdo($pdo) for an idle SQLite handle. The handler runs outside the store transaction. Other paths pass through. Use InMemoryIdempotencyStore only within one process.",
                 "contracts": {
                     "http.idempotency-receipts": "Milpa\\IdempotencyReceipts\\IdempotencyMiddleware"
                 }
