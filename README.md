@@ -71,7 +71,12 @@ through before any scope lookup, body read, key validation or store access.
 | Same scope and key with changed input | 422 without a handler call |
 | Identical request in flight | 409 with remaining seconds in `Retry-After` |
 | Identical completed request | Stored response and `Idempotency-Replayed: true` |
-| Storage failure or lost ownership during completion | 503 without an application success body |
+| Storage failure or lost ownership during completion or release | Empty 503 with `Retry-After` and `Cache-Control: no-store` |
+
+Set `busyRetryAfterSeconds` on `IdempotencyConfig` to change the storage
+failure delay (default `1`, minimum `1`). An in-flight 409 keeps the remaining
+lease time. The middleware preserves the application's own 503 response
+when releasing its claim succeeds.
 
 Each `Idempotency-Key` is one to 128 visible ASCII bytes. Commas and
 whitespace are rejected. Validation applies to the values exposed by PSR-7.

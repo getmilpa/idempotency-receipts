@@ -36,6 +36,8 @@ final class PolicyTest extends HttpCase
     #[TestWith([['maxKeyLength' => 129]])]
     #[TestWith([['leaseSeconds' => -1]])]
     #[TestWith([['ttlSeconds' => 0]])]
+    #[TestWith([['busyRetryAfterSeconds' => 0]])]
+    #[TestWith([['busyRetryAfterSeconds' => -1]])]
     #[TestWith([['maxBodyBytes' => 0]])]
     #[TestWith([['replayHeaders' => ['SET-COOKIE']]])]
     #[TestWith([['replayHeaders' => ['Connection']]])]

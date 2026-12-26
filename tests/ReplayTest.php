@@ -99,6 +99,7 @@ final class ReplayTest extends HttpCase
         $middleware->process($original, $this->handler);
         $response = $middleware->process($changed, $this->handler);
         self::assertSame(422, $response->getStatusCode());
+        self::assertFalse($response->hasHeader('Retry-After'));
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
         self::assertSame('', (string) $response->getBody());
         self::assertSame('1', (string) $middleware->process($original, $this->handler)->getBody());
@@ -108,7 +109,7 @@ final class ReplayTest extends HttpCase
     /** An in-flight claim has no response yet and a mismatched payload has priority. */
     public function testInFlight(): void
     {
-        $middleware = $this->middleware(new IdempotencyConfig(['/action'], leaseSeconds: 6));
+        $middleware = $this->middleware(new IdempotencyConfig(['/action'], leaseSeconds: 6, busyRetryAfterSeconds: 9));
         $handler = new Handler(function () use ($middleware): Response {
             $this->clock->instant += 2;
             $pending = $middleware->process($this->request(), $this->handler);

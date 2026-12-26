@@ -39,10 +39,14 @@ final readonly class IdempotencyConfig
         public int $leaseSeconds = 60,
         public int $maxBodyBytes = 65536,
         array $replayHeaders = ['Content-Type', 'Content-Language', 'ETag', 'Location'],
+        public int $busyRetryAfterSeconds = 1,
     ) {
         self::validateRoutes($paths, $methods);
         if (!HeaderPolicy::allowed($header) || $maxKeyLength < 1 || $maxKeyLength > 128) {
             throw new \InvalidArgumentException('Invalid key policy.');
+        }
+        if ($busyRetryAfterSeconds < 1) {
+            throw new \InvalidArgumentException('The storage retry delay must be at least one second.');
         }
         foreach ([$ttlSeconds, $leaseSeconds, $maxBodyBytes] as $limit) {
             if ($limit < 1 || $limit > 2147483647) {
