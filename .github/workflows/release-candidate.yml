@@ -1,0 +1,26 @@
+name: Release candidate
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rc:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')
+    uses: getmilpa/devtools/.github/workflows/pre-release-rc.yml@8148295f1997b7236317c18106dc82fa1ba4be3e
+    with:
+      package: milpa/idempotency-receipts
+      profile: capability
+
+  release-candidate:
+    needs: rc
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULT: ${{ needs.rc.result }}
+          RELEASE: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--') }}
+        run: test "$RESULT" = success || { test "$RESULT" = skipped && test "$RELEASE" = false; }
