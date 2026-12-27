@@ -69,7 +69,7 @@ jobs:
               && counts=$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" -q '
                    def relevant:
                      select((.details_url // "") | contains("/actions/runs/\(env.GITHUB_RUN_ID)/") | not) |
-                     select(.name | test("PHP|Boot proof|quality"));
+                     select(.name | test("PHP|Boot proof|quality|^gates$"));
                    [
                      .total_count,
                      ([.check_runs[] | relevant] | length),
