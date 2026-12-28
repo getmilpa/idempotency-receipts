@@ -10,7 +10,7 @@ permissions:
 jobs:
   rc:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')
-    uses: getmilpa/devtools/.github/workflows/pre-release-rc.yml@d5d143227f9a3b010c79f851911c21a9c63b4062
+    uses: getmilpa/devtools/.github/workflows/pre-release-rc.yml@b76dbc9ec233fd16e86a1dec3ba6e4687ccc2414
     with:
       package: milpa/idempotency-receipts
       profile: capability
